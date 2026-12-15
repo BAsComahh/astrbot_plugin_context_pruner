@@ -1,0 +1,26 @@
+{
+  "enabled": {
+    "type": "bool",
+    "description": "启用工具历史精简",
+    "default": true,
+    "hint": "关闭后下次请求使用当前完整历史，不影响原始会话。"
+  },
+  "idle_minutes": {
+    "type": "int",
+    "description": "闲置时间（分钟）",
+    "default": 15,
+    "hint": "范围 1–1440。下次对话时更新精简范围，连续聊天复用已有范围。"
+  },
+  "keep_rounds": {
+    "type": "int",
+    "description": "原样保留的最近完整对话轮数",
+    "default": 3,
+    "hint": "范围 1–100。未完成的轮次和当前执行中的工具始终保留。"
+  },
+  "result_tokens": {
+    "type": "int",
+    "description": "每条工具结果的精简目标（估算 tokens）",
+    "default": 300,
+    "hint": "范围 100–4000。短结果、结构不明的搜索结果和非文本结果会跳过。"
+  }
+}

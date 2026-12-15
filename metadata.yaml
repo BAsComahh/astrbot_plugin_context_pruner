@@ -1,0 +1,10 @@
+name: astrbot_plugin_context_pruner
+display_name: 工具历史精简
+short_desc: 让旧工具结果少占上下文，原文按需回读
+desc: 会话闲置后精简发给模型的旧工具输出，保护最近完整轮次，保留会话原文。提供 /pruner 预览和同会话分页回读，无需额外模型。
+version: "1.1.0"
+author: BAsComahh
+repo: https://github.com/BAsComahh/astrbot_plugin_context_pruner
+category: ai_context
+tags: [上下文, 工具调用, Token, 精简, Agent]
+astrbot_version: ">=4.30.4,<4.31.0"

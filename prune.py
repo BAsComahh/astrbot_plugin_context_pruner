@@ -153,6 +153,8 @@ class Plan:
     def apply(self, messages):
         if not self.edits:
             return messages
+        # 保留消息顺序和工具调用配对。仅为命中的旧工具文本创建副本，
+        # 不写入 req.contexts 或运行时历史，不拼接时间戳等每轮变化的内容。
         output = list(messages)
         for i, m in enumerate(messages):
             if self.originals is not None and self.originals.get(id(m)) is not m:
@@ -225,6 +227,8 @@ def plan(messages, scope, keep, cap, approved=None):
     edits = {}
     refs = set()
     for key, name, text in candidates(messages, keep):
+        # 同一会话、调用、工具名和原文生成同一个引用，重启后仍可匹配。
+        # approved 为空集表示没有授权，只有显式更新时才允许传入 None 选取全部候选。
         ref = digest(scope, key, name, text)[:20]
         if approved is not None and ref not in approved:
             continue

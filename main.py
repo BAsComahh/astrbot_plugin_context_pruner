@@ -27,9 +27,15 @@ class ContextPruner(Star):
         self.warned = False
         self.path = StarTools.get_data_dir(NAME) / "state.sqlite3"
 
+    def mode(self):
+        # 缺少配置或未知值时不允许自动更新，包括从旧版升级的情况。
+        value = self.config.get("cache_mode")
+        return value if value in ("均衡", "保守") else "手动"
+
     def settings(self):
+        floor = 60 if self.mode() == "保守" else 1
         return (
-            max(1, min(1440, int(self.config.get("idle_minutes", 15)))),
+            max(floor, min(1440, int(self.config.get("idle_minutes", 15)))),
             max(1, min(100, int(self.config.get("keep_rounds", 3)))),
             max(100, min(4000, int(self.config.get("result_tokens", 300)))),
         )
@@ -46,31 +52,48 @@ class ContextPruner(Star):
         self.context.service.provide((PruningStats, self))
         self.alive = True
         self.logger.info(
-            "[ContextPruner] ready idle=%s min keep=%s cap=%s", *self.settings()
+            "[ContextPruner] ready mode=%s idle=%s min keep=%s cap=%s",
+            self.mode(),
+            *self.settings(),
         )
 
     async def terminate(self):
         self.alive = False
 
-    def _build(self, scope, messages, updated, *, commit):
+    def _build(self, scope, messages, updated, *, commit, action=""):
         idle, keep, cap = self.settings()
+        manual = self.mode() == "手动"
+        if action and (not manual or not commit or action not in ("应用", "恢复")):
+            raise ValueError("Invalid manual action")
+        # 手动授权单独存放，绝不继承旧版或自动模式的选区。只保存散列引用。
+        state_key = digest(scope, "manual") if manual else scope
         now = time.time()
         elapsed = max(0, now - updated) if updated else 0
         with closing(sqlite3.connect(self.path, timeout=2)) as db, db:
+            if action:
+                db.execute("BEGIN IMMEDIATE")
             row = db.execute(
-                "SELECT refs,at FROM state WHERE scope=?", (scope,)
+                "SELECT refs FROM state WHERE scope=?", (state_key,)
             ).fetchone()
             prior = set(json.loads(row[0])) if row else set()
-            expand = elapsed >= idle * 60
-            current, refs = plan(messages, scope, keep, cap, None if expand else prior)
-            if commit and refs != prior:
+            # 闲置仅控制何时允许扩大选区，不能推断提供商的缓存 TTL。
+            # 连续聊天仅复用已选引用，即使新工具结果刚移出最近三轮也不滚动替换。
+            expand = action == "应用" if manual else elapsed >= idle * 60
+            allowed = None if expand else prior
+            if action == "恢复":
+                allowed = set()
+            if manual and commit and not action and not prior:
+                # 默认路径不扫描工具正文、不挂载发送适配器。
+                return None, set(), False, prior
+            current, refs = plan(messages, scope, keep, cap, allowed)
+            if commit and (action or (not manual and expand and refs != prior)):
                 if refs:
                     db.execute(
                         "INSERT OR REPLACE INTO state VALUES (?,?,?)",
-                        (scope, json.dumps(sorted(refs)), now),
+                        (state_key, json.dumps(sorted(refs)), now),
                     )
                 else:
-                    db.execute("DELETE FROM state WHERE scope=?", (scope,))
+                    db.execute("DELETE FROM state WHERE scope=?", (state_key,))
         return current, refs, expand, prior
 
     @filter.on_agent_begin(priority=5000)
@@ -108,13 +131,16 @@ class ContextPruner(Star):
                 raise TypeError("Unsupported context adapter")
             inspect.signature(original).bind([])
             scope = digest(conv.user_id, conv.cid)
+            policy = self.mode(), self.settings()
             current, refs, _, _ = await asyncio.to_thread(
                 self._build, scope, req.contexts, conv.updated_at, commit=True
             )
-            if not current.count:
+            if current is None or not current.count:
                 return
             if (
                 not self.alive
+                or not self.config.get("enabled", True)
+                or policy != (self.mode(), self.settings())
                 or runner.run_context is not run_context
                 or runner.req is not req
                 or "_sanitize_contexts_for_provider" in vars(runner)
@@ -128,6 +154,9 @@ class ContextPruner(Star):
                 view = contexts
                 if self.alive and self.config.get("enabled", True):
                     try:
+                        # 追加一条摘要仍会发送原来的长文本。只有用户明确选定的范围
+                        # 才在发送副本上缩短。范围变化可能使首个变动处之后的缓存失效。
+                        # 复用本轮固定计划，保留原消息、调用 ID 和新工具结果。
                         view = current.apply(contexts)
                     except (
                         ValueError,
@@ -255,29 +284,82 @@ class ContextPruner(Star):
         )
         if not detail:
             return line
+        schedule = f"{self.mode()}模式 · 闲置 {idle} 分钟后更新"
+        hint = []
+        if self.mode() == "手动":
+            schedule = "手动模式 · 不自动扩大范围"
+            candidate, _ = await asyncio.to_thread(
+                plan, messages, digest(umo, cid), keep, cap
+            )
+            hint = [
+                f"如应用，预计共精简 {candidate.count} 条，省约 {candidate.before - candidate.after:,} tokens",
+                "/pruner 应用 更新选区 · /pruner 恢复 清除手动选区",
+            ]
         return "\n".join(
             [
                 line,
-                f"闲置 {idle} 分钟后更新 · 保护最近 {keep} 轮完整对话",
+                f"{schedule} · 保护最近 {keep} 轮完整对话",
                 f"历史工具文本估算  {view.before:,} → {view.after:,} tokens",
+                *hint,
                 f"每条目标上限 {cap} tokens · 本地估算，不含调用参数",
+                "变更选区可能降低模型缓存命中率。",
                 "本次仅预览，不触发精简。原文随当前会话历史保留。",
             ]
         )
 
+    async def manual_update(self, event, cid, action):
+        if not self.alive or not self.config.get("enabled", True):
+            return "工具精简已关闭"
+        if self.mode() != "手动":
+            return "当前使用自动策略。请先在插件配置中切换到手动模式。"
+        if not (event.is_private_chat() or event.is_admin()):
+            return "群聊中仅 AstrBot 管理员可修改精简范围。"
+        manager = self.context.conversation_manager
+        umo = event.unified_msg_origin
+        conv = await manager.db.get_conversation_by_id(cid)
+        if (
+            not conv
+            or conv.user_id != umo
+            or conv.conversation_id != cid
+            or await manager.get_curr_conversation_id(umo) != cid
+        ):
+            return "当前会话已变化，请重新预览。"
+        if action == "应用" and not conv.content:
+            return "当前会话暂无历史。"
+        view, _, _, _ = await asyncio.to_thread(
+            self._build,
+            digest(umo, cid),
+            conv.content or [],
+            0,
+            commit=True,
+            action=action,
+        )
+        if action == "恢复":
+            return "已清除本会话手动选区，下次请求使用宿主提供的完整历史。缓存命中率可能变化。"
+        return (
+            f"已选定 {view.count} 条旧工具结果，预计省约 {view.before - view.after:,} tokens。"
+            "从下次请求生效，可能降低缓存命中率。原文保留，可用 /pruner 恢复。"
+        )
+
     @filter.command("pruner", alias={"工具精简", "/pruner"})
-    async def status(self, event: AstrMessageEvent):
-        """查看本会话的工具历史精简统计。"""
+    async def status(self, event: AstrMessageEvent, action: str = ""):
+        """预览工具精简。手动模式下用 /pruner 应用 或 /pruner 恢复。"""
         event.should_call_llm(False)
         manager = self.context.conversation_manager
         umo = event.unified_msg_origin
         try:
             cid = await manager.get_curr_conversation_id(umo)
-            report = (
-                await self.preview(umo, cid, True) if cid else ""
-            ) or "当前会话暂无历史。"
+            action = action.strip()
+            if not cid:
+                report = "当前会话暂无历史。"
+            elif action in ("应用", "恢复"):
+                report = await self.manual_update(event, cid, action)
+            elif action in ("", "预览"):
+                report = await self.preview(umo, cid, True) or "当前会话暂无历史。"
+            else:
+                report = "用法：/pruner 预览、/pruner 应用、/pruner 恢复"
         except Exception as exc:  # noqa: BLE001 - contain storage and host errors
-            self.logger.warning("Pruning preview unavailable (%s)", type(exc).__name__)
-            report = "暂时无法读取精简统计，请检查版本和插件日志。"
+            self.logger.warning("Pruning command unavailable (%s)", type(exc).__name__)
+            report = "暂时无法完成精简操作，请检查版本和插件日志。"
         yield event.plain_result(report)
         event.stop_event()

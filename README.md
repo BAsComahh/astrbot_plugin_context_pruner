@@ -16,6 +16,16 @@
 
 还有三个小变化。搜旧日志可以直接找关键词，关键工具能设为永远保留，JSON 对象和数组的摘录也能用 JSON 解析器打开。升级后沿用已有模式。摘录格式和工具参数有变化，第一次请求可能需要重建部分缓存。
 
+## 看了一圈，哪些借了，哪些没借？
+
+起因是我打开统计，发现一万六千多 tokens 的工具历史，这次只能省 130。好家伙，省了两口饭，差点把冰箱拔了。
+
+- **攒够了再动。** [Cache Optimizer](https://github.com/R0smonti3/astrbot_plugin_cache_optimizer) 攒够几轮一起裁，[Idle Compact](https://github.com/Tsukumi233/astrbot_plugin_idle_compact) 会等聊天闲下来，还会看历史有多长。这里借了两家的思路，把门槛换成「这次能多省多少」。代价是零散的小结果会多跟你聊一阵。
+- **给重要工具留个例外。** [提示词编排](https://github.com/conFess233/astrbot_plugin_prompt_order) 能按工具名排除，[Memory Beyond](https://github.com/AlanBacker/astrbot_plugin_memory_beyond) 能按工具名挑选。这里两种都能用，豁免优先。默认放过原文回读工具，免得刚把卷宗借出来，转头又被送去碎纸。
+- **让模型能翻回去找证据。** [Oven Multi](https://github.com/huntersxy/astrbot_plugin_oven_multi) 给了搜索和解压上下文的灵感，[艾宾浩斯缓存记忆](https://github.com/yzy1007/astrbot_plugin_ebbinghaus_cache) 提醒我给 JSON 摘录留个合法外壳。这里直接凭编号在当前会话找原文。省了一份索引，也就没法找回已被宿主清掉的记录。
+
+[历史工具调用清除](https://github.com/zz6zz666/astrbot_plugin_tool_use_cleaner) 走得更干脆，旧调用和返回一起拿掉，能省下调用参数那一份。我偶尔还要追问「当时到底跑了哪条命令」，所以选择保留调用和参数。也没请第二个模型给日志写读后感。脚本便宜、输出稳定，但它读不懂案情，漏了关键一行就得回读。
+
 ## 缓存怎么保护？
 
 | 模式 | 何时允许新增精简项 | 适合谁 |

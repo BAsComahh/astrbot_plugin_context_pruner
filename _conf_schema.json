@@ -18,6 +18,24 @@
     "default": 15,
     "hint": "范围 1–1440。均衡默认 15 分钟，保守取此值和 60 中的较大值。手动模式忽略此项。闲置时间不代表模型缓存已过期。"
   },
+  "min_saved_tokens": {
+    "type": "int",
+    "description": "自动更新至少要额外省下多少 tokens",
+    "default": 2000,
+    "hint": "范围 0–1000000。只计算新选中的旧工具结果，低于门槛时沿用之前的范围。设为 0 只判断闲置时间。手动应用不受此限制。"
+  },
+  "exclude_tools": {
+    "type": "list",
+    "description": "始终保留原文的工具",
+    "default": ["read_tool_archive"],
+    "hint": "每项填写一个工具名，可用 * 通配，区分大小写。豁免优先于下方限定范围，也适用于已选定的结果。"
+  },
+  "include_tools": {
+    "type": "list",
+    "description": "只精简这些工具（留空允许全部）",
+    "default": [],
+    "hint": "每项一个工具名，可用 * 通配，例如 web_search_*。修改范围可能影响前缀缓存。"
+  },
   "keep_rounds": {
     "type": "int",
     "description": "原样保留的最近完整对话轮数",

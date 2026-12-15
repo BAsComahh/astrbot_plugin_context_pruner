@@ -141,6 +141,72 @@ class TestCacheGuard(unittest.IsolatedAsyncioTestCase):
             self.start(**config)
             self.assertEqual(self.project(86400), self.history)
 
+    async def test_only_new_savings_count_and_boundary_is_inclusive(self):
+        self.start(cache_mode="均衡")
+        self.assertEqual(self.bot.rules()[0], 2000)
+        first = self.project(901)
+        self.history.extend(turn(5))
+        previous = first + turn(5)
+        old_view, old_refs, *_ = self.bot._build(
+            self.scope, self.history, time.time(), commit=False
+        )
+        full, _ = plugin.plan(self.history, self.scope, 3, 300)
+        added = old_view.after - full.after
+        self.assertGreater(added, 0)
+        self.bot.config["min_saved_tokens"] = added + 1
+        self.assertEqual(self.project(901), previous)
+        text = await self.bot.describe_pruning(
+            "owner", "current", self.history, time.time() - 901, True
+        )
+        self.assertIn("暂缓", text)
+        self.assertIn(f"可再省约 {added:,}", text)
+        self.bot.config["min_saved_tokens"] = added
+        self.assertNotEqual(self.project(901, commit=False), previous)
+        self.assertEqual(self.project(1), previous)
+        self.assertEqual(self.project(901), full.apply(self.history))
+        self.assertEqual(len(old_refs), 2)
+
+    async def test_manual_ignores_threshold_and_honors_exemptions(self):
+        self.start(min_saved_tokens=1000000, include_tools=["astrbot_*"])
+        self.assertIn("已选定 2 条", await self.command("应用"))
+        self.assertNotEqual(self.project(1), self.history)
+        self.bot.config["exclude_tools"] = ["*_shell"]
+        self.assertEqual(self.project(1), self.history)
+        self.assertIn("已选定 0 条", await self.command("应用"))
+        self.bot.config["exclude_tools"] = []
+        self.assertEqual(self.project(1), self.history)
+
+    async def test_cache_telemetry_is_weighted_and_branch_local(self):
+        def record(eid, n, c):
+            return NS(
+                event_id=eid,
+                type="message.appended",
+                payload={
+                    "message": {"role": "assistant"},
+                    "usage": {"input_tokens": n, "cached_input_tokens": c},
+                },
+            )
+
+        branch = NS(type="turn.started", payload={"base_leaf_event_id": "parent"})
+        store = NS(
+            events=AsyncMock(
+                return_value=[
+                    record("a", 100, 50),
+                    branch,
+                    record("skipped", 200, 200),
+                    record("parent", 300, 0),
+                ]
+            )
+        )
+        self.manager.db.conversation_store = store
+        self.assertIn("12.5%", await self.command())
+        store.events.return_value = [record("a", 100, None), record("parent", 300, 0)]
+        self.assertIn("占比未知", await self.command())
+        store.events.return_value = [record("a", 100, 0)]
+        self.assertIn("0.0%", await self.command())
+        store.events.side_effect = RuntimeError("offline")
+        self.assertIn("占比未知", await self.command())
+
     async def test_default_does_not_attach_adapter(self):
         class Runner:
             def _sanitize_contexts_for_provider(self, messages):

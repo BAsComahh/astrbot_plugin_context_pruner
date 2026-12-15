@@ -58,7 +58,9 @@ async def cache_report(db, cid, revision):
 
 
 def config_hints(cfg):
-    runner = (cfg.get("agent_runner") or {}).get("config") or {}
+    # AstrBot 4.30 stores this under agent, older profiles may use agent_runner.
+    agent = cfg.get("agent", cfg.get("agent_runner")) or {}
+    runner = agent.get("config") or {}
     compression = runner.get("compression") or {}
     if (
         int(compression.get("max_turns", -1)) > 0

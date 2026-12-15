@@ -207,6 +207,18 @@ class TestCacheGuard(unittest.IsolatedAsyncioTestCase):
         store.events.side_effect = RuntimeError("offline")
         self.assertIn("占比未知", await self.command())
 
+    def test_truncation_hint_uses_active_config(self):
+        cfg = {"config": {"compression": {"max_turns": 20, "trim_turns": 1}}}
+        for key in ("agent", "agent_runner"):
+            self.assertIn("截断", plugin.config_hints({key: cfg}))
+        for limit, step in ((-1, 1), (20, 3)):
+            current = {
+                "config": {"compression": {"max_turns": limit, "trim_turns": step}}
+            }
+            self.assertEqual(
+                plugin.config_hints({"agent": current, "agent_runner": cfg}), ""
+            )
+
     async def test_default_does_not_attach_adapter(self):
         class Runner:
             def _sanitize_contexts_for_provider(self, messages):
